@@ -1,0 +1,38 @@
+#!/bin/bash
+# n4-touchstudio [start|stop|status]     autostart on|off: open at login     install|uninstall: the launchd service
+APP=~/Applications/n4-touchstudio.app
+LABEL=tech.n4u.n4-touchstudio
+PLIST=~/Library/LaunchAgents/$LABEL.plist
+BIN="n4-touchstudio.app/Contents/MacOS/n4-touchstudio"
+ME="gui/$(id -u)"
+register() {   # $1 = true: open at login
+  mkdir -p ~/Library/LaunchAgents
+  cat > "$PLIST" <<P
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$LABEL</string>
+<key>ProgramArguments</key><array><string>$APP/Contents/MacOS/n4-touchstudio</string></array>
+<key>RunAtLoad</key><$1/>
+<key>KeepAlive</key><dict><key>Crashed</key><true/></dict>
+<key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+P
+  launchctl bootout "$ME/$LABEL" 2>/dev/null; sleep 1
+  launchctl bootstrap "$ME" "$PLIST"
+}
+case "${1:-start}" in
+  start)
+    # n4-touch would move the pointer with the same hands
+    pkill -f "n4-touch.app/Contents/MacOS/n4-touch" && echo "closed n4-touch (it uses the same hands)"
+    [ -f "$PLIST" ] || register false
+    if pgrep -qf "$BIN"; then open "$APP"; else launchctl kickstart "$ME/$LABEL"; fi && echo "n4-touchstudio is open: touch your fingertips together, pull apart" ;;
+  stop) pkill -f "$BIN" && echo "n4-touchstudio closed" || echo "n4-touchstudio was not running" ;;
+  status)
+    pgrep -qf "$BIN" && echo "running" || echo "not running"
+    [ -f "$PLIST" ] && echo "service installed, opens at login: $(plutil -extract RunAtLoad raw "$PLIST")" || echo "service not installed" ;;
+  autostart) case "$2" in on) register true ;; off) register false ;; *) echo "autostart on|off" >&2; exit 2 ;; esac; "$0" status ;;
+  install) [ -f "$PLIST" ] && register "$(plutil -extract RunAtLoad raw "$PLIST")" || register false; "$0" status ;;
+  uninstall) launchctl bootout "$ME/$LABEL" 2>/dev/null; rm -f "$PLIST"; echo "service removed" ;;
+  *) sed -n 2p "$0" >&2; exit 2 ;;
+esac
