@@ -30,6 +30,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     /// --record file.mp4 [seconds]: until the guitar is put away, or for that long
     private let recorder: Recorder?
     private let recordFor: Double?
+    private let bench: Bench?
+    private var parts = [Double](repeating: 0, count: 4), slow: [Double] = []   // hands, motion, engine, main thread
     private var vanishedAt: Double?                      // camera queue
     private var frames = 0, firstT = 0.0, busy = 0.0     // camera queue
     private static let welcome = L("Touch your fingertips together, then pull your hands apart", "Parmak uçlarını birleştir, sonra ellerini çapraz aç")
@@ -38,6 +40,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         let a = CommandLine.arguments, i = a.firstIndex(of: "--record")
         recorder = i.flatMap { $0 + 1 < a.count ? Recorder(a[$0 + 1]) : nil }
         recordFor = i.flatMap { $0 + 2 < a.count ? Double(a[$0 + 2]) : nil }
+        let k = a.firstIndex(of: "--bench")
+        bench = k.flatMap { $0 + 1 < a.count ? Bench(a[$0 + 1], $0 + 2 < a.count ? Double(a[$0 + 2]) ?? 20 : 20) : nil }
         super.init()
     }
 
@@ -64,6 +68,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         NSApp.activate(ignoringOtherApps: true)
         stage.setHint(recorder == nil ? Self.welcome : L("● Recording: open the guitar, play, then touch your fingertips to put it away", "● Kayıt: gitarı aç, çal, sonra parmaklarını birleştirip kapat"))
         setDrive(defaults.bool(forKey: "drive"))
+        if let bench {
+            bench.run(on: camera.queue, { [weak self] in self?.frame($0) }) { [self] in
+                slow.sort()
+                print("sent \(bench.sent) dropped \(bench.dropped)", "median", slow[slow.count / 2], "95%", slow[slow.count * 95 / 100])
+                exit(0)
+            }
+            return
+        }
         do { try audio.start() } catch { stage.setHint(L("No sound: ", "Ses açılamadı: ") + error.localizedDescription) }
         camera.onFrame = { [weak self] in self?.frame($0) }
         AVCaptureDevice.requestAccess(for: .video) { ok in
@@ -126,7 +138,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     private func frame(_ b: CVPixelBuffer) {
         let t = ProcessInfo.processInfo.systemUptime
         let hands = tracker.hands(b, t)
+        let t1 = ProcessInfo.processInfo.systemUptime
         let motion = tracker.motion(b, near: engine.searchCenter)
+        let t2 = ProcessInfo.processInfo.systemUptime
         let events = engine.process(hands, motion: motion, face: tracker.face(b, t), t)
         player.handle(events, engine)
         if let r = recorder, !r.done, camera.steady {
@@ -141,18 +155,25 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             }
         }
         let state = engine.state, aspect = tracker.aspect
-        busy += ProcessInfo.processInfo.systemUptime - t
+        let t3 = ProcessInfo.processInfo.systemUptime
+        busy += t3 - t
+        parts[0] += t1 - t; parts[1] += t2 - t1; parts[2] += t3 - t2
+        if bench != nil { slow.append((t3 - t) * 1000) }
         if frames == 0 { firstT = t }
         frames += 1
         if frames % 300 == 0 {
             let fps = 299 / (t - firstT), ms = busy / 300 * 1000
             log.notice("\(CVPixelBufferGetWidth(b))x\(CVPixelBufferGetHeight(b)) \(fps, format: .fixed(precision: 1)) fps, \(ms, format: .fixed(precision: 1)) ms per frame, audio latency \(self.audio.latency * 1000, format: .fixed(precision: 1)) ms")
-            firstT = t; busy = 0; frames = 1
+            if bench != nil { print(String(format: "%.1f fps  %.1f ms  hands %.1f  motion %.1f  engine %.1f  main %.1f  playing \(engine.phase == .playing)", fps, ms, parts[0] / 0.3, parts[1] / 0.3, parts[2] / 0.3, parts[3] / 0.3)); fflush(stdout) }
+            firstT = t; busy = 0; frames = 1; parts = [0, 0, 0, 0]
         }
         if events.contains(.appear) || events.contains(.vanish) { log.notice("\(String(describing: events), privacy: .public)") }
         DispatchQueue.main.async { [self] in
             if abs(view.aspect - aspect) > 0.001 { view.aspect = aspect; view.layoutSubtreeIfNeeded() }
+            let m = ProcessInfo.processInfo.systemUptime
             stage.update(frame: b, hands: hands, engine: state, events: events, now: t)
+            let spent = ProcessInfo.processInfo.systemUptime - m
+            if bench != nil { camera.queue.async { self.parts[3] += spent } }
             if events.contains(.appear) { stage.setHint("") }
             if events.contains(.vanish) { stage.setHint(Self.welcome) }
         }

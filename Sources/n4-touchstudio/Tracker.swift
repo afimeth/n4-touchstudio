@@ -18,6 +18,7 @@ final class Tracker {
         return r
     }()
     private(set) var aspect = 4.0 / 3
+    private let awake = Awake()
     let watchers = Watchers([MotionWatcher(), ShapeWatcher()])
 
     func reset() { small = []; seen = nil; lookedT = -1; watchers.reset() }
@@ -48,7 +49,7 @@ final class Tracker {
 
     func hands(_ b: CVPixelBuffer, _ t: Double) -> [HandObs] {
         aspect = Double(CVPixelBufferGetWidth(b)) / Double(max(1, CVPixelBufferGetHeight(b)))
-        try? VNImageRequestHandler(cvPixelBuffer: b, orientation: .up).perform([request])
+        awake.during { try? VNImageRequestHandler(cvPixelBuffer: b, orientation: .up).perform([request]) }
         var out: [HandObs] = []
         for o in request.results ?? [] {
             guard let pts = try? o.recognizedPoints(.all) else { continue }

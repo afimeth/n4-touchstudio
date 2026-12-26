@@ -2,6 +2,7 @@ import AVFoundation
 import QuartzCore
 
 final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    static let pixels = kCVPixelFormatType_32BGRA
     let session = AVCaptureSession()
     let queue = DispatchQueue(label: "tech.n4u.n4-touchstudio.camera", qos: .userInteractive)
     var onFrame: ((CVPixelBuffer) -> Void)?
@@ -29,7 +30,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         if session.outputs.isEmpty {
             let out = AVCaptureVideoDataOutput()
             out.alwaysDiscardsLateVideoFrames = true
-            out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Self.pixels,
                                  kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]]
             out.setSampleBufferDelegate(self, queue: queue)
             session.addOutput(out)
