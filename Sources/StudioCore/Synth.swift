@@ -6,8 +6,10 @@ import os
 public final class Synth {
     public static let tuning = [40, 45, 50, 55, 59, 64]   // E A D G B E, MIDI
 
-    private struct Command { var kind = 0, string = 0, a = 0.0, b = 0.0 }   // 0 pluck, 1 pitch, 2 drive, 3 mute, 4 hammer
+    private struct Command { var kind = 0, string = 0, a = 0.0, b = 0.0 }   // 0 pluck, 1 pitch, 2 drive, 3 mute, 4 hammer, 5 palm, 6 which instrument, 7 bow on a string, 8 bow speed, 9 violin pitch, 10 key down, 11 key up, 12 pedal, 13 sound of the keys
     private static let ringSize = 256, line = 4096
+    /// Palm: how much of the high tones passes at each turn; share of the string's swing it takes, per second.
+    private static let felt: Float = 0.42, choke: Float = 14
     private var lock = os_unfair_lock_s()
     private let ring = UnsafeMutablePointer<Command>.allocate(capacity: Synth.ringSize)
     private var head = 0, tail = 0
@@ -16,10 +18,15 @@ public final class Synth {
         let buf = UnsafeMutablePointer<Float>.allocate(capacity: Synth.line)
         var w = 0, delay: Float = 400, target: Float = 400, loss: Float = 0, damp: Float = 0.996
         var prev: Float = 0, noise: Float = 0, wait = -1, burst = 0, level: Float = 0, env: Float = 0, soft = false
+        // The palm on the string near the bridge: it takes the high tones away within a few turns, and the rest soon.
+        var palm: Float = 0, palmTo: Float = 0, dull: Float = 0, late: Float = 0, hz: Float = 100
         init() { buf.initialize(repeating: 0, count: Synth.line) }
         deinit { buf.deallocate() }
     }
     private let s = (0..<6).map { _ in StringState() }
+    private let bowed: Bowed
+    private let keys: Keys
+    private var now = Instrument.guitar
     private let sr: Float
     private var seed: UInt32 = 0x1234567
     private var drive: Float = 1, driveTo: Float = 1
@@ -49,7 +56,7 @@ public final class Synth {
     }
 
     public init(sampleRate: Double) {
-        sr = Float(sampleRate)
+        sr = Float(sampleRate); bowed = Bowed(Float(sampleRate)); keys = Keys(Float(sampleRate))
         ring.initialize(repeating: Command(), count: Synth.ringSize)
         func zeros(_ n: Int) -> UnsafeMutablePointer<Float> {
             let p = UnsafeMutablePointer<Float>.allocate(capacity: n); p.initialize(repeating: 0, count: n); return p
@@ -74,8 +81,22 @@ public final class Synth {
     public func pluck(string: Int, velocity: Double, delay: Double) { send(Command(kind: 0, string: string, a: velocity, b: delay)) }
     /// Changes the note under a ringing string: a slide, hammer-on or pull-off.
     public func fret(string: Int, _ fret: Int) { send(Command(kind: 1, string: string, a: Double(Synth.tuning[string] + fret))) }
+    /// The same with fractions, for a bent string.
+    public func pitch(string: Int, _ midi: Double) { send(Command(kind: 1, string: string, a: midi)) }
+    /// The edge of the hand on this string at the bridge.
+    public func palm(string: Int, _ on: Bool) { send(Command(kind: 5, string: string, a: on ? 1 : 0)) }
     /// A finger coming down on the neck: wakes a quiet string, leaves a ringing one alone.
     public func hammer(string: Int, velocity: Double, delay: Double) { send(Command(kind: 4, string: string, a: velocity, b: delay)) }
+    public func play(_ i: Instrument) { send(Command(kind: 6, string: i.rawValue)) }
+    public func down(_ midi: Int, velocity: Double) { send(Command(kind: 10, string: midi, a: velocity)) }
+    public func up(_ midi: Int) { send(Command(kind: 11, string: midi)) }
+    public func pedal(_ on: Bool) { send(Command(kind: 12, a: on ? 1 : 0)) }
+    public func setSound(_ s: KeySound) { send(Command(kind: 13, string: KeySound.allCases.firstIndex(of: s)!)) }
+    /// How firmly the bow is on every violin string, its speed in metres a second, and what the fingers hold.
+    public func bow(press: [Double], speed: Double, midi: [Double]) {
+        for i in 0..<4 { send(Command(kind: 9, string: i, a: midi[i])); send(Command(kind: 7, string: i, a: press[i])) }
+        send(Command(kind: 8, a: speed))
+    }
     public func setDrive(_ on: Bool) { send(Command(kind: 2, a: on ? 1 : 0)) }
     public func mute() { send(Command(kind: 3)) }
 
@@ -83,7 +104,10 @@ public final class Synth {
 
     private func setPitch(_ v: StringState, _ midi: Double, now: Bool) {
         let f = Float(440 * pow(2, (midi - 69) / 12))
-        v.loss = 0.22
+        v.loss = 0.22; v.hz = f
+        // The dull filter holds this note back by so many samples; the string is made shorter by them.
+        let w = 2 * Float.pi * f / sr, q = 1 - Synth.felt
+        v.late = atan2(q * sin(w), 1 - q * cos(w)) / w
         v.target = sr / f - v.loss          // the loss filter adds its own delay
         if now { v.delay = v.target }
         v.damp = pow(0.001, 1 / (f * (5.5 - 2.2 * min(1, f / 660))))   // seconds to fade by 60 dB
@@ -99,8 +123,21 @@ public final class Synth {
             case 4 where s[c.string].wait < 0: s[c.string].wait = Int(c.b * Double(sr)); s[c.string].level = Float(c.a); s[c.string].soft = true
             case 4: break   // a stroke is already on its way
             case 1: setPitch(s[c.string], c.a, now: false)
+            case 5: s[c.string].palmTo = Float(c.a)
             case 2: driveTo = Float(c.a)
-            default: for v in s { v.damp = 0.90; v.wait = -1; v.burst = 0 }
+            case 6: now = Instrument(rawValue: c.string) ?? .guitar
+            case 7: bowed.bow(c.string, c.a)
+            case 8: bowed.bow(speed: c.a)
+            case 9: bowed.pitch(c.string, c.a)
+            case 10: keys.down(c.string, c.a)
+            case 11: keys.up(c.string)
+            case 12: keys.pedal(c.a > 0)
+            case 13: keys.still(); keys.sound = KeySound.allCases[c.string]
+            default:
+                keys.still()
+                for i in 0..<4 { bowed.bow(i, 0) }
+                bowed.bow(speed: 0)
+                for v in s { v.damp = 0.90; v.wait = -1; v.burst = 0 }     // everything still
             }
         }
         os_unfair_lock_unlock(&lock)
@@ -120,7 +157,9 @@ public final class Synth {
                 v.wait -= 1
             }
             v.delay += (v.target - v.delay) * 0.0012
-            var r = Float(v.w) - v.delay
+            v.palm += (v.palmTo - v.palm) * 0.002
+            if v.palmTo == 0, v.palm < 0.001 { v.palm = 0 }
+            var r = Float(v.w) - v.delay + v.palm * v.late
             if r < 0 { r += Float(Synth.line) }
             let i = Int(r), fr = r - Float(i)
             // cubic interpolation keeps the high strings from dying early
@@ -130,10 +169,14 @@ public final class Synth {
             let x = ((c3 * fr + c2) * fr + c1) * fr + c0
             var y = v.damp * ((1 - v.loss) * x + v.loss * v.prev)
             v.prev = x
+            if v.palm > 0 {
+                v.dull += (y - v.dull) * Synth.felt
+                y += (v.dull * (1 - Synth.choke / v.hz) - y) * v.palm
+            } else { v.dull = y }
             if v.burst > 0 {
                 seed = seed &* 1664525 &+ 1013904223
                 let n = Float(Int32(bitPattern: seed)) / 2147483648
-                v.noise += (n - v.noise) * (0.25 + 0.6 * v.level)      // harder is brighter
+                v.noise += (n - v.noise) * (0.25 + 0.6 * v.level) * (1 - 0.5 * v.palm)      // harder is brighter
                 y += v.noise * v.level * 0.6
                 v.burst -= 1
             }
@@ -166,8 +209,13 @@ public final class Synth {
     public func render(_ n: Int, _ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>) {
         take()
         for i in 0..<n {
-            let dry = amp(strings())
-            let e = echo[echoI]
+            var a: Float = 0, b: Float = 0
+            switch now {
+            case .guitar: a = amp(strings()); b = a
+            case .violin: a = bowed.next() * 1.6; b = a
+            case .keys: (a, b) = keys.next()
+            }
+            let dry = 0.5 * (a + b), e = now == .guitar ? echo[echoI] : 0          // an amplifier has an echo, the others only the room
             echoLP += (e - echoLP) * 0.4
             echo[echoI] = dry + echoLP * 0.33
             echoI = (echoI + 1) % echoLen
@@ -178,8 +226,9 @@ public final class Synth {
                 combI[k] = (combI[k] + 1) % combLen[k]
                 if k & 1 == 0 { l += o } else { r += o }
             }
-            left[i] = tanh(0.75 * (dry + 0.16 * e + 0.28 * l))
-            right[i] = tanh(0.75 * (dry + 0.24 * e + 0.28 * r))
+            let wet: Float = now == .violin ? 0.45 : 0.28
+            left[i] = tanh(0.75 * (a + 0.16 * e + wet * l))
+            right[i] = tanh(0.75 * (b + 0.24 * e + wet * r))
         }
     }
 }

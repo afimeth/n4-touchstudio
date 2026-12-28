@@ -6,14 +6,15 @@ import StudioCore
 /// Origin at the plucking point, x towards the nut, y towards the low E string.
 enum GuitarArt {
     static let minX = -0.62, maxX = 1.42, half = 0.44
-    static let bridge = -0.20
-    static let nutWidth = 0.62      // string spread at the nut compared with the bridge
+    static let bridge = Sheet.bridge / unit
+    static let nutWidth = Sheet.nutWidth      // string spread at the nut compared with the bridge
     static let bandUnit = 0.034     // string spacing at the plucking point
 
     /// Picture heights per unit, so that the strings are where the engine has them.
     static let unit = GuitarEngine.spacing / bandUnit
-    static let boardStart = 0.17                          // where the fretboard ends on the body
-    static let twelfth = GuitarEngine.twelfth / unit
+    static let boardStart = GuitarEngine.boardStart / unit                          // where the fretboard ends on the body
+    static let twelfth = 0.37                             // of this drawing; the stage stretches it to the real place
+    static let board = 1.46                               // the board ends just after fret 22, in parts of nut to 12th
     enum Part { case body, neck, head }
 
     static func image(_ part: Part, pixelsPerUnit k: CGFloat = 900) -> CGImage {
@@ -39,7 +40,7 @@ enum GuitarArt {
         return CGFloat(e * (1 + (nutWidth - 1) * x) + 0.016)
     }
 
-    private static func body() -> CGPath {
+    static func body() -> CGPath {
         let p = CGMutablePath()
         func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
         p.move(to: P(0.17, 0.10))
@@ -55,15 +56,7 @@ enum GuitarArt {
         return p
     }
 
-    private static func drawBody(_ c: CGContext) {
-        let shape = body()
-        // body with an edge, a sunburst and a gloss
-        c.saveGState()
-        c.setShadow(offset: CGSize(width: 0, height: -12), blur: 34, color: rgb(0, 0, 0, 0.55))
-        c.addPath(shape); c.setFillColor(rgb(0.05, 0.01, 0.02)); c.fillPath()
-        c.restoreGState()
-        c.saveGState()
-        c.addPath(shape); c.clip()
+    static func drawSunburst(_ c: CGContext) {
         c.drawRadialGradient(gradient([(0, rgb(1.0, 0.62, 0.16)), (0.42, rgb(0.93, 0.25, 0.09)), (0.78, rgb(0.42, 0.03, 0.07)), (1, rgb(0.06, 0.01, 0.03))]),
                              startCenter: CGPoint(x: -0.10, y: -0.02), startRadius: 0, endCenter: CGPoint(x: -0.10, y: -0.02), endRadius: 0.47, options: .drawsAfterEndLocation)
         c.setLineWidth(0.004)
@@ -74,18 +67,45 @@ enum GuitarArt {
             c.addCurve(to: CGPoint(x: 0.45, y: y + 0.012), control1: CGPoint(x: -0.25, y: y + 0.03), control2: CGPoint(x: 0.1, y: y - 0.03))
             c.strokePath()
         }
-        c.drawLinearGradient(gradient([(0, rgb(1, 1, 1, 0.30)), (0.35, rgb(1, 1, 1, 0.04)), (1, rgb(1, 1, 1, 0))]),
-                             start: CGPoint(x: -0.2, y: 0.34), end: CGPoint(x: -0.12, y: -0.1), options: [])
-        c.addPath(shape); c.setStrokeColor(rgb(0.96, 0.91, 0.78)); c.setLineWidth(0.018); c.strokePath()
-        c.restoreGState()
+    }
 
-        // pickguard
+    static func pickguard() -> CGPath {
         let g = CGMutablePath()
         g.move(to: CGPoint(x: 0.19, y: -0.09))
         g.addCurve(to: CGPoint(x: 0.24, y: -0.235), control1: CGPoint(x: 0.25, y: -0.14), control2: CGPoint(x: 0.29, y: -0.20))
         g.addCurve(to: CGPoint(x: -0.22, y: -0.225), control1: CGPoint(x: 0.10, y: -0.29), control2: CGPoint(x: -0.06, y: -0.20))
         g.addCurve(to: CGPoint(x: -0.14, y: -0.10), control1: CGPoint(x: -0.27, y: -0.19), control2: CGPoint(x: -0.20, y: -0.11))
         g.closeSubpath()
+        return g
+    }
+
+    static func headstock() -> CGPath {
+        let n = half(1), hs = CGMutablePath()
+        hs.move(to: CGPoint(x: 1.0, y: n))
+        hs.addCurve(to: CGPoint(x: 1.10, y: 0.105), control1: CGPoint(x: 1.04, y: n), control2: CGPoint(x: 1.05, y: 0.10))
+        hs.addLine(to: CGPoint(x: 1.35, y: 0.075))
+        hs.addCurve(to: CGPoint(x: 1.33, y: -0.055), control1: CGPoint(x: 1.41, y: 0.06), control2: CGPoint(x: 1.38, y: -0.03))
+        hs.addCurve(to: CGPoint(x: 1.0, y: -n), control1: CGPoint(x: 1.2, y: -0.10), control2: CGPoint(x: 1.07, y: -n))
+        hs.closeSubpath()
+        return hs
+    }
+
+    private static func drawBody(_ c: CGContext) {
+        let shape = body()
+        // body with an edge, a sunburst and a gloss
+        c.saveGState()
+        c.setShadow(offset: CGSize(width: 0, height: -12), blur: 34, color: rgb(0, 0, 0, 0.55))
+        c.addPath(shape); c.setFillColor(rgb(0.05, 0.01, 0.02)); c.fillPath()
+        c.restoreGState()
+        c.saveGState()
+        c.addPath(shape); c.clip()
+        drawSunburst(c)
+        c.drawLinearGradient(gradient([(0, rgb(1, 1, 1, 0.30)), (0.35, rgb(1, 1, 1, 0.04)), (1, rgb(1, 1, 1, 0))]),
+                             start: CGPoint(x: -0.2, y: 0.34), end: CGPoint(x: -0.12, y: -0.1), options: [])
+        c.addPath(shape); c.setStrokeColor(rgb(0.96, 0.91, 0.78)); c.setLineWidth(0.018); c.strokePath()
+        c.restoreGState()
+
+        let g = pickguard()
         c.addPath(g); c.setFillColor(rgb(0.07, 0.07, 0.08, 0.94)); c.fillPath()
         c.addPath(g); c.setStrokeColor(rgb(0.85, 0.85, 0.85, 0.7)); c.setLineWidth(0.004); c.strokePath()
 
@@ -114,14 +134,7 @@ enum GuitarArt {
 
     private static func drawHead(_ c: CGContext) {
         // headstock
-        let n = half(1)
-        let hs = CGMutablePath()
-        hs.move(to: CGPoint(x: 1.0, y: n))
-        hs.addCurve(to: CGPoint(x: 1.10, y: 0.105), control1: CGPoint(x: 1.04, y: n), control2: CGPoint(x: 1.05, y: 0.10))
-        hs.addLine(to: CGPoint(x: 1.35, y: 0.075))
-        hs.addCurve(to: CGPoint(x: 1.33, y: -0.055), control1: CGPoint(x: 1.41, y: 0.06), control2: CGPoint(x: 1.38, y: -0.03))
-        hs.addCurve(to: CGPoint(x: 1.0, y: -n), control1: CGPoint(x: 1.2, y: -0.10), control2: CGPoint(x: 1.07, y: -n))
-        hs.closeSubpath()
+        let hs = headstock()
         c.saveGState()
         c.setShadow(offset: CGSize(width: 0, height: -8), blur: 20, color: rgb(0, 0, 0, 0.5))
         c.addPath(hs); c.setFillColor(rgb(0.09, 0.02, 0.03)); c.fillPath()
@@ -143,7 +156,7 @@ enum GuitarArt {
         let n = half(1)
         // fretboard
         // Drawn further than the body lets it be seen; the stage cuts it at boardStart.
-        let b0 = 1 - (1 - twelfth) * 1.4, fb = CGMutablePath()
+        let b0 = 1 - (1 - twelfth) * board, fb = CGMutablePath()
         fb.move(to: CGPoint(x: b0, y: half(b0))); fb.addLine(to: CGPoint(x: 1, y: n)); fb.addLine(to: CGPoint(x: 1, y: -n)); fb.addLine(to: CGPoint(x: b0, y: -half(b0)))
         fb.closeSubpath()
         c.saveGState()
@@ -155,11 +168,11 @@ enum GuitarArt {
         c.drawLinearGradient(gradient([(0, rgb(0.30, 0.16, 0.10)), (0.5, rgb(0.15, 0.07, 0.05)), (1, rgb(0.10, 0.05, 0.04))]),
                              start: CGPoint(x: 0, y: 0.1), end: CGPoint(x: 0, y: -0.1), options: [])
         func fretX(_ f: Int) -> Double { 1 - (1 - twelfth) * GuitarEngine.part(ofFret: Double(f)) }
-        for f in 1...20 {
+        for f in 1...22 {
             let x = fretX(f), y = half(x)
             c.setStrokeColor(rgb(0.84, 0.84, 0.80)); c.setLineWidth(0.0065)
             c.move(to: CGPoint(x: x, y: -Double(y))); c.addLine(to: CGPoint(x: x, y: Double(y))); c.strokePath()
-            if [3, 5, 7, 9, 12, 15, 17, 19].contains(f) {
+            if [3, 5, 7, 9, 12, 15, 17, 19, 21].contains(f) {
                 let m = (x + fretX(f - 1)) / 2
                 c.setFillColor(rgb(0.93, 0.92, 0.86))
                 for y in f == 12 ? [-0.032, 0.032] : [0] { c.fillEllipse(in: CGRect(x: m - 0.0095, y: y - 0.0095, width: 0.019, height: 0.019)) }

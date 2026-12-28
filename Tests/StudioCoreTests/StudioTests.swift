@@ -91,7 +91,7 @@ final class StudioTests: XCTestCase {
     func neckHand(_ c: Vec) -> HandObs { var h = hand(c, away: up); for i in [8, 12, 16, 20] { h.p[i] = c }; return h }
     /// The point in the middle of fret `f` on the drawn neck.
     func fretPoint(_ e: GuitarEngine, _ f: Double) -> Vec {
-        e.body + e.along * (e.nut - (e.nut - GuitarEngine.twelfth) * GuitarEngine.part(ofFret: f - 0.5))
+        e.body + e.along * (e.nut - (e.nut - e.twelfth) * GuitarEngine.part(ofFret: f - 0.5))
     }
 
     /// What is drawn is what sounds: pressing the 5th fret gives A, and so on, on any neck length.
@@ -185,7 +185,7 @@ final class StudioTests: XCTestCase {
     func testSlidingTheNeckHandChangesTheChord() {
         let e = GuitarEngine()
         var (t, _) = summon(e)
-        let start = e.body + e.along * e.nut, dir = e.along, rest = e.body, way = e.nut - GuitarEngine.twelfth
+        let start = e.body + e.along * e.nut, dir = e.along, rest = e.body, way = e.nut - e.twelfth
         for _ in 0..<20 { _ = e.process([neckHand(start), hand(rest, away: down)], t); t += 1 / 30 }
         var ev: [GuitarEvent] = []
         for i in 0..<60 { ev += e.process([neckHand(start - dir * (way * min(1, Double(i) / 45))), hand(rest, away: down)], t); t += 1 / 30 }

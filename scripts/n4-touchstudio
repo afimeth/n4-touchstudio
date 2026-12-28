@@ -1,5 +1,5 @@
 #!/bin/bash
-# n4-touchstudio [start|stop|status]     autostart on|off: open at login     install|uninstall: the launchd service
+# n4-touchstudio [start|stop|status|measure]     autostart on|off: open at login     install|uninstall: the launchd service
 APP=~/Applications/n4-touchstudio.app
 LABEL=tech.n4u.n4-touchstudio
 PLIST=~/Library/LaunchAgents/$LABEL.plist
@@ -27,6 +27,10 @@ case "${1:-start}" in
     pkill -f "n4-touch.app/Contents/MacOS/n4-touch" && echo "closed n4-touch (it uses the same hands)"
     [ -f "$PLIST" ] || register false
     if pgrep -qf "$BIN"; then open "$APP"; else launchctl kickstart "$ME/$LABEL"; fi && echo "n4-touchstudio is open: touch your fingertips together, pull apart" ;;
+  measure)   # asks for frets, strings and fingers for a minute and a half and records the camera
+    pkill -f "n4-touch.app/Contents/MacOS/n4-touch"; pkill -f "$BIN" && sleep 1
+    D="$HOME/Library/Application Support/n4-touchstudio/measure-$(date +%Y%m%d-%H%M%S)"
+    open "$APP" --args --measure "$D" && echo "recording to: $D" ;;
   stop) pkill -f "$BIN" && echo "n4-touchstudio closed" || echo "n4-touchstudio was not running" ;;
   status)
     pgrep -qf "$BIN" && echo "running" || echo "not running"

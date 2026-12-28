@@ -14,7 +14,9 @@ public struct Vec: Equatable {
 /// 21 joints in MediaPipe order. Joints the detector is unsure of have a low confidence.
 public struct HandObs {
     public var p: [Vec], c: [Double]
-    public init(p: [Vec], c: [Double]) { self.p = p; self.c = c }
+    /// Metres from the camera, if the 3D hand model saw it.
+    public var far: Double?
+    public init(p: [Vec], c: [Double], far: Double? = nil) { self.p = p; self.c = c; self.far = far }
     static let good = 0.25
     var goodCount: Int { c.reduce(0) { $0 + ($1 > Self.good ? 1 : 0) } }
     /// Mean of the joints that were really seen.
@@ -23,7 +25,7 @@ public struct HandObs {
         for i in 0..<21 where c[i] > Self.good { s = s + p[i] * c[i]; w += c[i] }
         return w > 0 ? s * (1 / w) : p[9]
     }
-    func ok(_ i: Int) -> Bool { c[i] > Self.good }
+    public func ok(_ i: Int) -> Bool { c[i] > Self.good }
 }
 
 /// Where the player's face is, and how high it is in the picture.
@@ -56,6 +58,12 @@ public enum GuitarEvent: Equatable {
     case chord(Int)
     /// index finger on the neck: pressed (hammer-on) or lifted (pull-off)
     case finger(down: Bool)
+    /// Finger by finger: this string is now held at this fret, nil = open. `tap`: one finger came down by itself
+    case hold(string: Int, fret: Int?, tap: Bool)
+    /// The finger pushes the string sideways: this many semitones higher
+    case bend(string: Int, by: Double)
+    /// The edge of the picking hand lies on this string at the bridge, or has left it
+    case palm(string: Int, on: Bool)
 }
 
 /// Hands in, guitar out. No clock, camera or sound in here.
@@ -74,10 +82,24 @@ public final class GuitarEngine {
     // The thumb alone, snapping down: how far, within how long, and how surely seen
     let snapDist = 0.014, snapTime = 0.11, snapSure = 0.6
     // The guitar hangs still. It follows only by what a hand is beyond these, on average: the player moved.
-    let looseAngle = 0.17, looseAcross = 0.012, looseAlong = 0.12
+    let looseAngle = 0.17, looseAcross = 0.012, looseString = 0.06, looseAlong = 0.12
     // neck
-    /// The 12th fret is this far from the plucking point, the nut at the other end. Any closer and the hands meet.
-    public static let twelfth = 0.17
+    /// The bridge is this far behind the plucking point. The strings swing between it and the nut, so the 12th fret is
+    /// exactly halfway, as on every real guitar.
+    public static let bridge = -0.16
+    /// Where the fretboard ends on the body.
+    public static let boardStart = 0.10
+    public var twelfth: Double { lean == 0 ? Self.twelfth(nut: nut, bridge: bridge) : seen((flat(nut) + flat(bridge)) / 2) }
+    /// Recordings made before 0.8 were drawn with another bridge, and their 12th fret was at 0.17.
+    static let oldBridge = -0.20 * spacing / 0.034
+    static func twelfth(nut: Double, bridge: Double) -> Double { bridge == oldBridge ? 0.17 : (nut + bridge) / 2 }
+    public internal(set) var bridge = GuitarEngine.bridge
+    /// The highest fret the board has room for, 22 at most.
+    public var lastFret: Int { max(12, min(22, Int(fretNumber(seen(Self.boardStart)) + 1e-9))) }
+    /// The hands' depth is rough (it says 5...60 degrees for one and the same pose), so the neck turns by half of it, slowly, and never far.
+    static let maxTurn = 0.24
+    let looseTurn = 0.05
+    private var turnRest = 0.0, turnT = 0.0       // the depth may come less often than the hands
     let slack = 0.012, restFret = 2.5, liftOn = 0.12, liftOff = 0.05
 
     // the player's distance and place, from the face: it is always seen, and playing does not change it
@@ -91,16 +113,56 @@ public final class GuitarEngine {
     public private(set) var angle = 0.0           // of the neck, y down
     public private(set) var nut = 0.6             // body -> nut
     public private(set) var side = 1.0            // which way across the neck is "down"
+    /// The neck points away from the camera (above 0) or towards it: how much smaller the guitar gets per unit along the neck.
+    /// Distances along the neck are as the picture shows them; `flat` is the same on the guitar itself, `seen` the way back.
+    public private(set) var lean = 0.0
+    func flat(_ x: Double) -> Double { x / (1 - lean * x) }
+    func seen(_ u: Double) -> Double { u / (1 + lean * u) }
     public private(set) var growth = 0.0          // 0...1 while it is pulled open
     public private(set) var sparkAt = Vec(0, 0)
     public private(set) var chord = 0
     public private(set) var fingerDown = true
     public private(set) var pick: Vec?            // plucking point, for drawing
+    /// The hands of the last picture, in picture units: the one at the neck and the other.
+    public private(set) var seen: (neck: HandObs?, strum: HandObs?)
     /// Where the strumming hand should be looked for if its joints blur away.
     public var searchCenter: Vec? { phase == .playing ? (pick ?? body) * scale : nil }
 
     /// The chord that sounds: a lifted index finger gives the one two frets down, or G over the open strings.
     public var sounding: Int { fingerDown ? chord : (chord == 0 ? 3 : max(0, chord - 2)) }
+
+    /// The guitar hangs completely still and stays, for measuring.
+    public var held = false
+
+    /// Every fingertip presses its own string and fret, instead of one chord for the whole hand.
+    public var byFinger = false {
+        didSet { if byFinger != oldValue { fingers = Fingers(); picker = Picker(); lastNote = nil; bends = Self.straight } }
+    }
+    private var fingers = Fingers(), picker = Picker()
+    /// String and fret of the newest press, for its name.
+    public private(set) var lastNote: (string: Int, fret: Int)?
+    public var held6: [Int?] { fingers.held }
+    static let straight = [Double](repeating: 0, count: 6)
+    /// Semitones every string is bent up; `pushed` is how far it is out of its line, in string gaps.
+    public private(set) var bends = GuitarEngine.straight
+    public var pushed: [Double] { fingers.pushed }
+    private var rang = [Double](repeating: -100, count: 6)
+    /// How long a string can be bent after it was struck.
+    let ring = 4.0
+    /// Palm mute: the strings the edge of the picking hand lies on.
+    public private(set) var palm = [Bool](repeating: false, count: 6)
+    private var palmNear = [Double?](repeating: nil, count: 6), palmT = 0.0
+    /// How near to the string, just in front of the bridge, the edge of the hand lies on it or has left it.
+    let palmOn = 0.035, palmOff = 0.050, palmAt = 0.015
+    /// The thumb holds a string, over the top of the neck.
+    public var thumbHolds: Bool { byFinger && fingers.tips[4].down }
+    /// Where strings are pressed, on the string itself, in player units, for drawing.
+    public var presses: [Vec] {
+        fingers.tips.compactMap { t in
+            guard t.down, let x = t.at.map({ ($0 - body).dot(along) }) else { return nil }
+            return body + along * x + across * ((Double(t.string) - 2.5 + t.pushed * Bend.way(t.string)) * Self.gap(x, nut: nut, bridge: bridge, lean: lean))
+        }
+    }
 
     private var phaseT = 0.0, farT = 0.0, closeT: Double?, lastSeenT = 0.0
     private var neckP = Vec(0, 0), strumP = Vec(0, 0), neckT = 0.0, strumT = 0.0
@@ -119,7 +181,19 @@ public final class GuitarEngine {
     public init() {}
 
     public func reset() {
-        phase = .idle; growth = 0; closeT = nil; lastT = nil; pick = nil; learned = false; motionOffset = nil; lastTips = nil
+        phase = .idle; growth = 0; held = false; bends = Self.straight; palm = Array(repeating: false, count: 6); fingers = Fingers(); picker = Picker(); bridge = Self.bridge; lastNote = nil; lean = 0; turnRest = 0; closeT = nil; lastT = nil; pick = nil; seen = (nil, nil); learned = false; motionOffset = nil; lastTips = nil
+    }
+
+    /// Put away: the hands have to part before the gesture counts again.
+    func close() { reset(); phase = .closed }
+
+    func put(_ at: Vec, _ angle: Double, _ nut: Double, _ side: Double, _ scale: Double) {
+        reset()
+        (body, self.angle, self.nut, self.side, self.scale) = (at, angle, nut, side, scale)
+        phase = .playing; phaseT = -10; growth = 1; held = true; openNut = nut
+        neckP = at + along * (nut * 0.8); strumP = at; strumRest = at; tipP = neckP; chordAt = neckP
+        chord = Self.chord(atFret: restFret); fingerDown = true; lift = nil; thumb = []; tipOffset = nil
+        passed = Array(repeating: nil, count: 6)
     }
 
     /// Unit vector along the neck, and across it from the low to the high string.
@@ -144,7 +218,7 @@ public final class GuitarEngine {
         lastT = t
         adapt(face, t, dt)
         let k = 1 / scale
-        let hands = all.filter { $0.goodCount >= 4 }.map { HandObs(p: $0.p.map { $0 * k }, c: $0.c) }
+        let hands = all.filter { $0.goodCount >= 4 }.map { HandObs(p: $0.p.map { $0 * k }, c: $0.c, far: $0.far) }
         let motion = motion.map { $0 * k }
         if !hands.isEmpty { lastSeenT = t }
         let tips = hands.count == 2 ? Self.tipDistance(hands[0], hands[1]) : nil
@@ -170,7 +244,7 @@ public final class GuitarEngine {
             func middle(_ n: Int, _ v: (FaceObs) -> Double) -> Double { let s = faces.suffix(n).map(v).sorted(); return s[s.count / 2] }
             face = FaceObs(at: Vec(middle(5) { $0.at.x }, middle(5) { $0.at.y }), height: middle(9) { $0.height })
         }
-        guard let f = face else { return }
+        guard let f = face, !held else { return }
         let fits = min(1.8, max(0.6, pow(f.height / Self.faceHeight, Self.nearer)))
         switch phase {
         case .idle, .closed: resize(fits); faceRest = nil
@@ -197,7 +271,7 @@ public final class GuitarEngine {
     private func resize(_ to: Double) {
         let k = scale / to
         guard k != 1 else { return }
-        scale = to
+        scale = to; lean /= k
         for v in [\GuitarEngine.body, \.neckP, \.strumP, \.sparkAt, \.tipP, \.chordAt, \.strumRest] { self[keyPath: v] = self[keyPath: v] * k }
         pick = pick.map { $0 * k }
         lastTips = lastTips.map { ($0.0 * k, $0.1 * k) }
@@ -246,9 +320,10 @@ public final class GuitarEngine {
 
     private func begin(_ hands: [HandObs], _ t: Double) -> [GuitarEvent] {
         if let (a, b) = lastTips { place(a, b) }
-        phase = .playing; phaseT = t; growth = 1
+        phase = .playing; phaseT = t; growth = 1; lean = 0; turnRest = 0
         neckT = t; strumT = t; closeT = nil
         chord = Self.chord(atFret: restFret); fingerDown = true; pick = nil
+        fingers = Fingers(); lastNote = nil; bends = Self.straight; palm = Array(repeating: false, count: 6)
         learned = false; motionOffset = nil; tipOffset = nil; tipP = neckP; lift = nil; thumb = []
         passed = Array(repeating: nil, count: 6)
         return [.appear]
@@ -257,11 +332,11 @@ public final class GuitarEngine {
     private func play(_ hands: [HandObs], _ tips: (Double, Vec)?, _ motion: Vec?, _ t: Double, _ dt: Double) -> [GuitarEvent] {
         var out: [GuitarEvent] = []
         // Fingertips together again, held: the guitar goes away.
-        if let (d, _) = tips, d < touchDist, t - phaseT > 1 {
+        if let (d, _) = tips, d < touchDist, t - phaseT > 1, !held {
             closeT = closeT ?? t
             if t - closeT! >= closeHold, d < closeDist { reset(); phase = .closed; return [.vanish] }
         } else { closeT = nil }
-        if t - lastSeenT > 12 { reset(); return [.vanish] }
+        if t - lastSeenT > 12, !held { reset(); return [.vanish] }
 
         // Which hand is which: whatever is nearest to where each one was.
         var neck: HandObs?, strum: HandObs?
@@ -274,6 +349,9 @@ public final class GuitarEngine {
         }
 
         let settling = t - phaseT < 0.7
+        func out1(_ h: HandObs?) -> HandObs? { h.map { HandObs(p: $0.p.map { $0 * scale }, c: $0.c, far: $0.far) } }
+        seen = (out1(neck), out1(strum))
+        if let n = neck, let s = strum { turn(n, s, t, settling) }
         if let h = neck, h.goodCount >= 10 {
             neckT = t
             let v = h.center - body
@@ -283,7 +361,7 @@ public final class GuitarEngine {
                 while d < -.pi { d += 2 * .pi }
                 if settling {
                     angle += d * (1 - exp(-dt / 0.05)); neckRest = 0
-                } else {
+                } else if !held {
                     neckRest += (d - neckRest) * (1 - exp(-dt / 0.5))
                     let pull = Self.beyond(neckRest, looseAngle) * (1 - exp(-dt / 0.4))
                     angle += pull; neckRest -= pull
@@ -295,15 +373,26 @@ public final class GuitarEngine {
                 if settling {
                     // The hand opens the guitar at the third fret: chords on both sides of it.
                     let part = Self.part(ofFret: restFret)
-                    nut = max(0.42, min(1.1, (reach - part * Self.twelfth) / (1 - part))); openNut = nut; chordAt = tipP
+                    nut = max(0.42, min(1.1, seen((flat(reach) - part * flat(bridge) / 2) / (1 - part / 2)))); openNut = nut; chordAt = tipP
                 } else {
                     // Back to the length it was opened with, but only under a moving hand.
-                    if (tipP - before).length / dt > 0.2 { nut += (openNut - nut) * (1 - exp(-dt / 2)) }
+                    if !held, (tipP - before).length / dt > 0.2 { nut += (openNut - nut) * (1 - exp(-dt / 2)) }
                     out += fret(reach)
                 }
             }
             out += finger(h, dt, settling)
+            if byFinger {
+                out = settling ? [] : fingers.watch(h, t, top: lastFret, rings: rang.map { t - $0 < ring }) { place($0) }.map { c in
+                    if let f = c.fret { lastNote = (c.string, f) }
+                    return .hold(string: c.string, fret: c.fret, tap: c.tap)
+                }
+                for (i, b) in fingers.bends.enumerated() where abs(b - bends[i]) > 0.01 || (b == 0) != (bends[i] == 0) {
+                    bends[i] = b; out.append(.bend(string: i, by: b))
+                }
+            }
         }
+
+        if !settling { out += rest(strum, t, dt) }
 
         var point: Vec?
         if let h = strum {
@@ -320,23 +409,69 @@ public final class GuitarEngine {
         if let p = point {
             if settling { body = body + (p - body) * (1 - exp(-dt / 0.10)); strumRest = body } else {
                 let hit = strings(p, t, dt)
-                if !hit.isEmpty { pluckedT = t }
-                out += hit
-                if let h = strum { out += snap(h, t) }
+                if byFinger {
+                    if abs((p - body).dot(along)) < 0.3 { out += picker.watch(place(p).string, t) }
+                } else {
+                    if !hit.isEmpty { pluckedT = t }
+                    out += hit
+                    if let h = strum { out += snap(h, t) }
+                }
             }
             pick = p; pickT = t
             strumT = t
         } else if t - strumT > gap { pick = nil }
+        for e in out {
+            if case .pluck(let s, _, _) = e { rang[s] = t }
+        }
         return out
     }
 
+    /// Palm mute. The hand lies on the strings with its outer edge, from the wrist to the root of the little finger, right in
+    /// front of the bridge. Every string for itself: often only the low ones are covered.
+    private func rest(_ strum: HandObs?, _ t: Double, _ dt: Double) -> [GuitarEvent] {
+        var near = [Double](repeating: 9, count: 6)
+        if let h = strum, h.ok(0), h.ok(17) {
+            palmT = t
+            func local(_ p: Vec) -> Vec { let d = p - body; return Vec(d.dot(along), d.dot(across)) }
+            let a = local(h.p[0]), b = local(h.p[17]) - a, l = max(1e-9, b.dot(b))
+            for i in 0..<6 {
+                let x = bridge + palmAt, q = Vec(x, (Double(i) - 2.5) * Self.gap(x, nut: nut, bridge: bridge, lean: lean)) - a
+                near[i] = (q - b * min(1, max(0, q.dot(b) / l))).length
+            }
+        } else if t - palmT < gap { return [] }                        // hidden for a moment
+        var out: [GuitarEvent] = []
+        for i in 0..<6 {
+            let v = palmNear[i].map { $0 + (min(0.2, near[i]) - $0) * (1 - exp(-dt / 0.03)) } ?? min(0.2, near[i])
+            palmNear[i] = v
+            let on = v < (palm[i] ? palmOff : palmOn)
+            if on != palm[i] { palm[i] = on; out.append(.palm(string: i, on: on)) }
+        }
+        return out
+    }
+
+    /// Which of the two hands is farther away turns the neck.
+    private func turn(_ neck: HandObs, _ strum: HandObs, _ t: Double, _ settling: Bool) {
+        guard !held, let a = neck.far, let b = strum.far else { return }
+        let dt = min(0.1, max(0.001, t - turnT))
+        turnT = t
+        let apart = (neck.center - strum.center).length * scale * (a + b) / 2 / Hand3D.focal
+        guard apart > 0.12 else { return }
+        let now = min(Self.maxTurn, max(-Self.maxTurn, atan2(a - b, apart) / 2))
+        turnRest += (now - turnRest) * (1 - exp(-dt / (settling ? 0.2 : 0.8)))
+        let have = atan(lean / scale)
+        let off = settling ? turnRest - have : Self.beyond(turnRest - have, looseTurn)
+        lean = tan(have + off * (1 - exp(-dt / (settling ? 0.15 : 0.6)))) * scale
+    }
+
     /// Between the thumb and the index tip. If they are blurred, the seen joints tell where it would be.
+    /// String by string it is the index tip alone.
     private func pickPoint(_ h: HandObs) -> Vec {
-        if h.ok(4) && h.ok(8) && h.goodCount >= 14 {
-            let p = (h.p[4] + h.p[8]) * 0.5
+        if h.ok(8) && (byFinger || h.ok(4)) && h.goodCount >= 14 {
+            let p = byFinger ? h.p[8] : (h.p[4] + h.p[8]) * 0.5
             let k = learned ? 0.15 : 1.0
             for i in 0..<21 where h.ok(i) { offsets[i] = offsets[i] + (p - h.p[i] - offsets[i]) * k }
             learned = true
+            if byFinger { return p }
         }
         guard learned else { return h.center }
         var s = Vec(0, 0), w = 0.0
@@ -369,8 +504,9 @@ public final class GuitarEngine {
             for i in 0..<6 { passed[i] = s > Self.stringPosition(i) }
         }
         strumRest = strumRest + (p - strumRest) * (1 - exp(-dt / 0.8))
+        guard !held else { return out }
         let k = 1 - exp(-dt / 0.4), off = strumRest - body
-        let move = across * (Self.beyond(off.dot(across), looseAcross) * k) + along * (Self.beyond(off.dot(along), looseAlong) * k)
+        let move = across * (Self.beyond(off.dot(across), byFinger ? looseString : looseAcross) * k) + along * (Self.beyond(off.dot(along), looseAlong) * k)
         // The frets stay where they are in the picture: only the neck hand may change the chord.
         let before = (tipP - body).dot(along)
         body = body + move
@@ -406,9 +542,24 @@ public final class GuitarEngine {
     /// How far fret wire `f` is from the nut, as a part of the way to the 12th. Real fret spacing.
     public static func part(ofFret f: Double) -> Double { 2 * (1 - pow(2, -f / 12)) }
 
+    /// Where the drawn strings are apart at this distance from the plucking point: they come closer to the nut.
+    public static let nutWidth = 0.62
+    static func gap(_ x: Double, nut: Double, bridge: Double, lean: Double = 0) -> Double {
+        func flat(_ v: Double) -> Double { v / (1 - lean * v) }
+        return spacing * (1 + (nutWidth - 1) * min(1, max(0, (flat(x) - flat(bridge)) / (flat(nut) - flat(bridge))))) * (1 - lean * x)
+    }
+    /// How far along the neck, as a part of the way from the nut to the 12th fret of the guitar itself.
+    private func part(_ x: Double) -> Double { lean == 0 ? (nut - x) / (nut - twelfth) : 2 * (flat(nut) - flat(x)) / (flat(nut) - flat(bridge)) }
+    /// String and fret of the drawing under a point, both with fractions. Below 0 is beyond the nut.
+    func place(_ p: Vec) -> (string: Double, fret: Double) {
+        let d = p - body, x = d.dot(along)
+        let part = part(x)
+        return (d.dot(across) / Self.gap(x, nut: nut, bridge: bridge, lean: lean) + 2.5, -12 * log2(1 - min(1.8, max(-0.5, part)) / 2))
+    }
+
     /// Fret number, with fractions, at this distance from the plucking point. Between 2 and 3 a finger presses the 3rd.
     func fretNumber(_ reach: Double) -> Double {
-        let part = (nut - reach) / (nut - Self.twelfth)
+        let part = part(reach)
         return -12 * log2(1 - min(1.8, max(0, part)) / 2)
     }
 
