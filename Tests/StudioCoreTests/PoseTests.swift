@@ -7,7 +7,9 @@ final class PoseTests: XCTestCase {
     func engine(_ deeper: Double, mirrored: Bool = false, seconds: Double = 6, _ byFinger: Bool = true) -> GuitarEngine {
         let e = GuitarEngine(); e.byFinger = byFinger
         func hand(_ x: Double, _ y: Double, _ far: Double) -> HandObs {
-            HandObs(p: (0..<21).map { Vec((mirrored ? 1.333 - x : x) + 0.012 * Double($0 % 4), y + 0.012 * Double($0 / 4)) }, c: Array(repeating: 0.9, count: 21), far: far)
+            let left: Double = mirrored ? 1.333 - x : x
+            let joints: [Vec] = (0..<21).map { i in Vec(left + 0.012 * Double(i % 4), y + 0.012 * Double(i / 4)) }
+            return HandObs(p: joints, c: Array(repeating: 0.9, count: 21), far: far)
         }
         var t = 0.0
         func go(_ s: Double, _ d: (Double) -> Double) {

@@ -21,7 +21,11 @@ struct Picker {
         if way != heading { heading = way; early = []; fast = false }
         if speed > strum { fast = true } else if speed < still { fast = false; early = [] }
         early.removeAll { t - $0.t > 0.10 }
-        let crossed = (0..<6).filter { (Double($0) > was) != (Double($0) > now) }.sorted { (Double($0) - Double($1)) * way < 0 }
+        let between: [Int] = (0..<6).filter { i in
+            let line = Double(i)
+            return (line > was) != (line > now)
+        }
+        let crossed: [Int] = way > 0 ? between : between.reversed()
         let loud = min(1, 0.35 + 0.65 * (max(speed, strum) / 2).squareRoot())
         if fast {
             for e in early { out.append(.pluck(string: e.string, velocity: loud, delay: 0)) }
