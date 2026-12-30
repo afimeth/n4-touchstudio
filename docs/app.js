@@ -7,19 +7,23 @@ video.playsInline = video.muted = true;
 const TR = {
   title: "Hava gitarı, ama ses çıkıyor", lead: "Parmak uçlarını birleştir, ellerini çapraz aç: arada bir elektro gitar belirir. Bir elinle perdeye bas, diğeriyle tellere vur.",
   camera: "Kamerayı aç ve çal", self: "Kamerasız izle", local: "Görüntü tarayıcından çıkmaz: her şey bu sayfada hesaplanır.",
-  loading: "El takibi yükleniyor…", hint: "Parmak uçlarını birleştir, ellerini çapraz aç. Ya da gitar tutar gibi dur", drive: "Distortion", clean: "Temiz ton", stop: "Durdur", source: "Kaynak kod ve Mac uygulaması",
+  loading: "El takibi yükleniyor…", hint: "Parmak uçlarını birleştir, ellerini çapraz aç. Ya da gitar tutar gibi dur", drive: "Distortion", clean: "Temiz ton", stop: "Durdur", source: "Kaynak kod",
   nocam: "Kamera açılamadı", nomodel: "El takibi yüklenemedi", demo: "Bu eller hesaplanmış, gitarı çalan motor gerçek",
+  tell: "Mac uygulaması çıkınca haber ver", email: "E-posta adresin", send: "Haber ver", promise: "Uygulama çıkınca tek bir e-posta, başka bir şey yok. Sonra adresin silinir.",
+  told: "Tamam, çıkınca haber vereceğim.", badmail: "Bu e-posta adresi doğru görünmüyor.", slow: "Çok fazla deneme oldu, bir dakika sonra yeniden dene.", unsent: "Kaydedilemedi, biraz sonra yeniden dene.",
 };
 const EN = {
   title: "Air guitar that makes sound", lead: "Touch your fingertips together and pull your hands apart: an electric guitar appears between them. Press a fret with one hand, hit the strings with the other.",
   camera: "Turn on the camera and play", self: "Watch it without a camera", local: "The picture never leaves your browser: everything is computed on this page.",
-  loading: "Loading the hand tracker…", hint: "Touch your fingertips together and pull your hands apart, or hold still like holding a guitar", drive: "Distortion", clean: "Clean", stop: "Stop", source: "Source code and Mac app",
+  loading: "Loading the hand tracker…", hint: "Touch your fingertips together and pull your hands apart, or hold still like holding a guitar", drive: "Distortion", clean: "Clean", stop: "Stop", source: "Source code",
   nocam: "Could not open the camera", nomodel: "Could not load the hand tracker", demo: "These hands are computed, the engine playing the guitar is the real one",
+  tell: "Tell me when the Mac app is out", email: "Your e-mail address", send: "Tell me", promise: "One e-mail when the app is out, nothing else. Then your address is deleted.",
+  told: "Done, I will tell you when it is out.", badmail: "This e-mail address does not look right.", slow: "Too many tries, please wait a minute.", unsent: "Could not save it, please try again in a moment.",
 };
 let words = (navigator.language || "en").startsWith("tr") ? TR : EN;
-function speak() { document.documentElement.lang = words === TR ? "tr" : "en"; document.querySelectorAll("[data-t]").forEach(e => e.textContent = words[e.dataset.t]); $("lang").textContent = words === TR ? "English" : "Türkçe"; $("drive").textContent = words[player.drive ? "drive" : "clean"]; }
+function speak() { document.documentElement.lang = words === TR ? "tr" : "en"; document.querySelectorAll("[data-t]").forEach(e => e.textContent = words[e.dataset.t]); document.querySelectorAll("[data-l]").forEach(e => e.placeholder = e.ariaLabel = words[e.dataset.l]); if (told) $("told").textContent = words[told]; $("lang").textContent = words === TR ? "English" : "Türkçe"; $("drive").textContent = words[player.drive ? "drive" : "clean"]; }
 
-let audio, node;
+let told = "", audio, node;
 const player = new Player(c => node?.port.postMessage(c));
 let engine, glow = Array(6).fill(0), pops = [], appearT = -9, vanishT = -9, last = null, run = 0, hint = "";
 async function sound() {
@@ -139,5 +143,19 @@ async function play() {
 $("camera").onclick = play; $("self").onclick = watch; $("stop").onclick = stop;
 $("drive").onclick = () => { player.setDrive(!player.drive); speak(); };
 $("lang").onclick = () => { words = words === TR ? EN : TR; speak(); };
-addEventListener("keydown", e => { if (e.key === "d") $("drive").click(); if (e.key === "Escape") stop(); });
+// The list for the Mac app: only where the page names the service that keeps it.
+const NOTIFY = document.querySelector("meta[name=notify]").content;
+$("tell").hidden = !NOTIFY;
+$("tell").onclick = () => { const open = $("mail").hidden; $("mail").hidden = !open; $("tell").ariaExpanded = open; if (open) $("email").focus(); };
+$("mail").onsubmit = async e => {
+  e.preventDefault();
+  const button = $("mail").querySelector("button"); button.disabled = true;
+  try {
+    const a = await fetch(NOTIFY, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: $("email").value, website: $("website").value, lang: words === TR ? "tr" : "en" }) });
+    told = a.ok ? "told" : a.status === 400 ? "badmail" : a.status === 429 ? "slow" : "unsent";
+  } catch { told = "unsent"; }
+  button.disabled = false; $("told").hidden = false; $("told").textContent = words[told];
+  if (told === "told") { $("mail").hidden = $("tell").hidden = true; $("email").value = ""; }
+};
+addEventListener("keydown", e => { if (e.target.tagName === "INPUT") return; if (e.key === "d") $("drive").click(); if (e.key === "Escape") stop(); });
 engine = new GuitarEngine(); size(1280, 960); speak();
